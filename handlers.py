@@ -473,13 +473,28 @@ def prewarm_miniapp_caches(monitored_venues, active_regs):
     1. Pre-warms CachedVenue for all monitored venues and active tournaments.
     2. Backfills any missing venue_id in active registrations to Datastore.
     3. Pre-warms chat_title in ChatConfig for all active tournament chats.
-    4. Triggers background sync for any venue that lacks VenueData.
+    4. Triggers background sync for venues with roster/registration enabled that lack VenueData
+       and haven't been synced recently.
     """
     try:
         candidate_venue_ids = set()
-        for v in (monitored_venues or {}).keys():
+        sync_venue_ids = set()
+        chat_sync_enabled_cache = {}
+
+        def _is_chat_sync_enabled(cid):
+            if cid not in chat_sync_enabled_cache:
+                chat_sync_enabled_cache[cid] = (
+                    helpers.get_chat_collect_rosters(cid)
+                    or helpers.get_chat_register_teams(cid)
+                )
+            return chat_sync_enabled_cache[cid]
+
+        for v, c_ids in (monitored_venues or {}).items():
             if str(v).strip().isdigit():
-                candidate_venue_ids.add(int(v))
+                vid_int = int(v)
+                candidate_venue_ids.add(vid_int)
+                if any(_is_chat_sync_enabled(c_id) for c_id in (c_ids or [])):
+                    sync_venue_ids.add(vid_int)
 
         for reg in (active_regs or []):
             v_id = reg.get("venue_id")
@@ -524,7 +539,9 @@ def prewarm_miniapp_caches(monitored_venues, active_regs):
                         print(f"Error persisting prewarmed venue_id for {s_id}: {e}")
 
             if v_id:
-                candidate_venue_ids.add(v_id)
+                v_int = int(v_id)
+                candidate_venue_ids.add(v_int)
+                sync_venue_ids.add(v_int)
 
             # Pre-warm chat_title if missing in ChatConfig
             if c_id:
@@ -535,6 +552,8 @@ def prewarm_miniapp_caches(monitored_venues, active_regs):
                 except Exception:
                     pass
 
+        now_utc = datetime.datetime.now(pytz.utc)
+
         # Pre-warm CachedVenue for all candidate venues (if missing or older than 7 days)
         for vid in candidate_venue_ids:
             try:
@@ -544,11 +563,22 @@ def prewarm_miniapp_caches(monitored_venues, active_regs):
             except Exception as e:
                 print(f"Error prewarming venue {vid}: {e}")
 
-            # Check if VenueData exists for this venue; if not, trigger sync
+            if vid not in sync_venue_ids:
+                continue
+
+            # Check if VenueData exists for this venue; if not, trigger sync unless recently synced
             try:
                 v_data = datastore.get_venue_data(vid)
                 if not v_data or not v_data.get("teams"):
-                    helpers.trigger_venue_sync(vid)
+                    sync_state = datastore.get_venue_sync_state(vid)
+                    last_synced_at = sync_state.get("last_synced_at") if sync_state else None
+                    recently_synced = False
+                    if isinstance(last_synced_at, datetime.datetime):
+                        if last_synced_at.tzinfo is None:
+                            last_synced_at = pytz.utc.localize(last_synced_at)
+                        recently_synced = (now_utc - last_synced_at) < datetime.timedelta(hours=24)
+                    if not recently_synced:
+                        helpers.trigger_venue_sync(vid)
             except Exception as e:
                 print(f"Error checking VenueData for {vid}: {e}")
 

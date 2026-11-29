@@ -112,6 +112,69 @@ class TestPrewarmingAndBatching(unittest.TestCase):
         # Verified trigger_venue_sync was called because VenueData wasn't pre-existing
         mock_sync.assert_called_with(501)
 
+    @patch("datastore.get_datastore_client")
+    @patch("rating_api.get_venue_by_id")
+    @patch("helpers.trigger_venue_sync")
+    def test_prewarm_skips_sync_when_rosters_and_reg_disabled(self, mock_sync, mock_get_venue, mock_get_ds):
+        mock_get_ds.return_value = self.mock_client
+
+        self.mock_store["ChatConfig:-100222"] = {
+            "chat_id": -100222,
+            "register_teams": False,
+            "collect_rosters": False,
+        }
+
+        mock_get_venue.return_value = {"id": 3383, "name": "Площадка 3383", "town": "Город"}
+
+        handlers.prewarm_miniapp_caches({"3383": ["-100222"]}, [])
+
+        mock_get_venue.assert_called_with(3383)
+        mock_sync.assert_not_called()
+
+    @patch("datastore.get_datastore_client")
+    @patch("rating_api.get_venue_by_id")
+    @patch("helpers.trigger_venue_sync")
+    def test_prewarm_skips_sync_when_recently_synced(self, mock_sync, mock_get_venue, mock_get_ds):
+        mock_get_ds.return_value = self.mock_client
+
+        self.mock_store["ChatConfig:-100333"] = {
+            "chat_id": -100333,
+            "collect_rosters": True,
+        }
+        self.mock_store["VenueSyncState:3383"] = {
+            "venue_id": 3383,
+            "last_synced_at": datetime.datetime.now(pytz.utc) - datetime.timedelta(hours=1),
+            "synced_req_ids": [],
+        }
+
+        mock_get_venue.return_value = {"id": 3383, "name": "Площадка 3383", "town": "Город"}
+
+        handlers.prewarm_miniapp_caches({"3383": ["-100333"]}, [])
+
+        mock_sync.assert_not_called()
+
+    @patch("datastore.get_datastore_client")
+    @patch("rating_api.get_venue_by_id")
+    @patch("helpers.trigger_venue_sync")
+    def test_prewarm_triggers_sync_when_stale_and_enabled(self, mock_sync, mock_get_venue, mock_get_ds):
+        mock_get_ds.return_value = self.mock_client
+
+        self.mock_store["ChatConfig:-100444"] = {
+            "chat_id": -100444,
+            "collect_rosters": True,
+        }
+        self.mock_store["VenueSyncState:3384"] = {
+            "venue_id": 3384,
+            "last_synced_at": datetime.datetime.now(pytz.utc) - datetime.timedelta(hours=25),
+            "synced_req_ids": [],
+        }
+
+        mock_get_venue.return_value = {"id": 3384, "name": "Площадка 3384", "town": "Город"}
+
+        handlers.prewarm_miniapp_caches({"3384": ["-100444"]}, [])
+
+        mock_sync.assert_called_once_with(3384)
+
 
 if __name__ == "__main__":
     unittest.main()
